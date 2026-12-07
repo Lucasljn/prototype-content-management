@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beyond Keywords · Digital Library Search</title>
+<style>
+  :root { --ink:#1d2433; --muted:#6b7385; --line:#e3e6ee; --bg:#f7f8fb; --orange:#e8742a; --blue:#2f6fde; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { margin:0 0 4px; font-size:26px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  form { display:flex; gap:8px; }
+  input[type=search] { flex:1; padding:12px 14px; font-size:16px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+  button { padding:12px 20px; font-size:16px; border:0; border-radius:10px; background:var(--blue); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .opts { display:flex; flex-wrap:wrap; gap:18px; align-items:center; margin:14px 0 22px; color:var(--muted); font-size:14px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#fff; }
+  .seg label { padding:6px 12px; cursor:pointer; }
+  .seg input { display:none; }
+  .seg input:checked + span { color:var(--blue); font-weight:600; }
+  .rewrite { border-left:4px solid var(--orange); background:#fff4ec; padding:10px 14px; border-radius:6px; margin-bottom:16px; }
+  .rewrite b { color:var(--orange); }
+  .answer { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:22px; }
+  .answer h2, .results h2 { font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; }
+  .answer a { color:var(--blue); font-weight:600; text-decoration:none; }
+  .paper { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 18px; margin-bottom:10px; }
+  .paper .n { color:var(--muted); font-variant-numeric:tabular-nums; margin-right:6px; }
+  .paper a.t { color:var(--ink); font-weight:600; text-decoration:none; }
+  .paper a.t:hover { color:var(--blue); }
+  .meta { color:var(--muted); font-size:13px; margin:2px 0 6px; }
+  .abs { font-size:14px; color:#3a4152; }
+  .score { float:right; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .status { color:var(--muted); font-size:14px; margin:8px 0; }
+  .error { color:#b42318; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Beyond Keywords</h1>
+  <p class="sub">Semantic search in a digital library · arXiv cs.DL + cs.IR · everything runs locally</p>
+
+  <form id="f">
+    <input id="q" type="search" placeholder="Ask in natural language, e.g. how to suggest books to library readers" autofocus required>
+    <button id="go">Search</button>
+  </form>
+
+  <div class="opts">
+    <span class="seg">
+      <label><input type="radio" name="mode" value="bm25"><span>BM25</span></label>
+      <label><input type="radio" name="mode" value="semantic"><span>Semantic</span></label>
+      <label><input type="radio" name="mode" value="hybrid" checked><span>Hybrid</span></label>
+    </span>
+    <label><input type="checkbox" id="rewrite"> Mistral rewrite</label>
+    <label><input type="checkbox" id="answer" checked> Mistral answer</label>
+  </div>
+
+  <div id="rewriteBox" class="rewrite hidden"></div>
+  <div id="answerBox" class="answer hidden"><h2>Answer</h2><div id="answerText"></div></div>
+  <div id="status" class="status"></div>
+  <section class="results"><div id="results"></div></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function getJSON(path, params) {
+  const r = await fetch(path + "?" + new URLSearchParams(params));
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || r.statusText);
+  return body;
+}
+
+function paperHTML(p, i) {
+  const year = (p.date || "").slice(0, 4);
+  const abs = p.abstract.length > 320 ? p.abstract.slice(0, 320) + "…" : p.abstract;
+  return `<article class="paper" id="paper-${esc(p.id)}">
+    <span class="score">${esc(p.score)}</span>
+    <span class="n">${i + 1}.</span><a class="t" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>
+    <div class="meta">${esc(p.authors)} · ${esc(year)} · ${esc(p.categories)}</div>
+    <div class="abs">${esc(abs)}</div>
+  </article>`;
+}
+
+function answerHTML(text, sources) {
+  return esc(text).replace(/\[(\d+)\]/g, (m, n) => {
+    const p = sources[Number(n) - 1];
+    return p ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.title)}">[${n}]</a>` : m;
+  }).replace(/\n/g, "<br>");
+}
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const q = $("q").value.trim();
+  if (!q) return;
+  const mode = document.querySelector("input[name=mode]:checked").value;
+  const rewrite = $("rewrite").checked, wantAnswer = $("answer").checked;
+
+  $("go").disabled = true;
+  $("rewriteBox").classList.add("hidden");
+  $("answerBox").classList.add("hidden");
+  $("results").innerHTML = "";
+  $("status").className = "status";
+  $("status").textContent = rewrite ? "Rewriting the query with Mistral…" : "Searching…";
+
+  try {
+    const res = await getJSON("/search", {q, mode, rewrite, k: 10});
+    if (res.rewritten) {
+      $("rewriteBox").innerHTML = `<b>Searched as:</b> ${esc(res.rewritten)}`;
+      $("rewriteBox").classList.remove("hidden");
+    }
+    $("results").innerHTML = res.results.length
+      ? "<h2>Results</h2>" + res.results.map(paperHTML).join("")
+      : "<p>No paper found.</p>";
+    $("status").textContent = `${res.results.length} papers · ${res.ms} ms · ${mode}`;
+
+    if (wantAnswer && res.results.length) {
+      $("status").textContent += " · Mistral is writing an answer…";
+      const params = {q, mode};
+      if (res.rewritten) params.rewritten = res.rewritten;
+      const ans = await getJSON("/ask", params);
+      $("answerText").innerHTML = answerHTML(ans.answer, ans.sources);
+      $("answerBox").classList.remove("hidden");
+      $("status").textContent = `${res.results.length} papers · ${res.ms} ms · answer in ${(ans.ms / 1000).toFixed(1)} s`;
+    }
+  } catch (err) {
+    $("status").className = "status error";
+    $("status").textContent = "Error: " + err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+});
+</script>
+</body>
+</html>

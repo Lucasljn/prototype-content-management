@@ -1,0 +1,10 @@
+data/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+eval/queries_draft.json
+eval/runs.json
+eval/qrels.json
+eval/human_check.csv
